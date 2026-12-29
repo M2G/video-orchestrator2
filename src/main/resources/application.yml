@@ -5,6 +5,7 @@ spring:
       poll-interval: 1000
       quiet-period: 400
   datasource:
+    # surchargés par SPRING_DATASOURCE_URL / _USERNAME / _PASSWORD (docker-compose)
     url: jdbc:postgresql://127.0.0.1:5432/video_jobs_db
     username: postgres
     password: postgres
@@ -21,19 +22,50 @@ spring:
   jpa:
     hibernate:
       ddl-auto: validate
-    show-sql: true
+    show-sql: false
     properties:
       hibernate:
         jdbc:
           batch_size: 10
 
-video:
-  watch-dir: /Users/matthieu.pierrelouis/Works/video_orchestrator/src/main/resources/tmp/videos
-  lock-dir: /Users/matthieu.pierrelouis/Works/video_orchestrator/src/main/resources/var/run/video_processor.lock
-  max-retries: 3
+  servlet:
+    multipart:
+      max-file-size: 2GB
+      max-request-size: 2GB
+      file-size-threshold: 1MB
+      # fichiers temporaires de Tomcat dans le dossier d'upload (même système de fichiers :
+      # le déplacement final est un renommage, pas une copie de 2 Go). Doit être un chemin absolu.
+      location: ${video.upload-dir}/.tmp
 
-  segment-duration: 10
-  max-segments: 0
+  task:
+    scheduling:
+      pool:
+        size: 4
+
+server:
+  shutdown: graceful
+
+# Actuator sur un port séparé : /metrics n'est pas exposé avec l'API (ne pas publier ce port)
+management:
+  server:
+    port: ${MANAGEMENT_PORT:9091}
+  endpoints:
+    web:
+      exposure:
+        include: health,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+video:
+  upload-dir: ${UPLOAD_DIR:${java.io.tmpdir}/video-orchestrator/uploads}
+  streams-dir: ${STREAMS_DIR:${java.io.tmpdir}/video-orchestrator/streams}
+  # un job resté PENDING plus longtemps passe en FAILED
+  pending-timeout: ${PENDING_TIMEOUT:1h}
+  # ancien mode : file de jobs + JobHandler + retries (désactivé : video_segmenter traite les fichiers)
+  orchestrator:
+    enabled: false
 
 instance:
   id: ${HOSTNAME:local}

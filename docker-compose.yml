@@ -1,4 +1,4 @@
-version: '3.8'
+name: video-orchestrator-java
 
 services:
   backend:
@@ -10,14 +10,41 @@ services:
       - ${SPRING_EXTERNAL_PORT}:8080
     container_name: ${SPRING_CONTAINER_NAME}
     environment:
-      SPRING_DATASOURCE_URL: ${SPRING_DATASOURCE_URL}
+      # dans le conteneur, la base est joignable via le service "postgres" (pas 127.0.0.1)
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:${POSTGRES_INTERNAL_PORT:-5432}/${POSTGRES_DB}
       SPRING_DATASOURCE_USERNAME: ${SPRING_DATASOURCE_USERNAME}
       SPRING_DATASOURCE_PASSWORD: ${SPRING_DATASOURCE_PASSWORD}
       SPRING_PROFILES_ACTIVE: dev
+      UPLOAD_DIR: /data/uploads
+      STREAMS_DIR: /data/streams
+    volumes:
+      # dossiers du Mac (dev) : plus rapides que les volumes nommés de Docker Desktop
+      - ./data/uploads:/data/uploads
+      - ./data/streams:/data/streams
     restart: always
     depends_on:
-      - postgres
-      - redis
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
+  video_segmenter:
+    build:
+      context: ../../c/video_segmenter
+    container_name: video_segmenter
+    environment:
+      - WATCH_DIR=/data/uploads
+      - OUTPUT_DIR=/data/streams
+      - SEGMENT_DURATION=10
+      # le backend dépose ses fichiers par renommage atomique : pas besoin d'attendre 2 s par fichier
+      - STABILITY_CHECK=0
+      # thread de lecture séparé du thread d'écriture (2,3x plus rapide mesuré sur un fichier de 204 Mo) ; 0 pour le désactiver
+      - SEGMENTER_PIPELINE=1
+    volumes:
+      - ./data/uploads:/data/uploads
+      - ./data/streams:/data/streams
+    restart: always
+
   redis:
     image: redis:alpine
     container_name: cache
@@ -25,6 +52,7 @@ services:
       - ${HOST_PORT_REDIS}:${CONTAINER_PORT_REDIS}
     volumes:
       - ./redis-data:/data
+
   postgres:
     image: postgres:18-alpine3.22
     restart: always
@@ -38,28 +66,83 @@ services:
     logging:
       options:
         max-size: 10m
-        max-file: '10' # good
+        max-file: '10'
     volumes:
       # chmod +x ./postgres-initdb.sh
       # chmod +x ./sql
       # any problem exec : docker-compose down --volumes; docker volume prune
-      #- postgres-data2:/var/lib/postgresql/_data
-      - postgresql_data:/var/lib/postgresql/data
+      # postgres 18+ : le volume se monte sur /var/lib/postgresql (données dans 18/docker)
+      - postgresql_data:/var/lib/postgresql
       - ./postgres-initdb.sh:/docker-entrypoint-initdb.d/initdb.sh
       - ./sql/create_tables.sql:/docker-entrypoint-initdb.d/create_tables.sql
-      # copy the sql script to fill tables
-      #- ./sql/fill_tables.sql:/docker-entrypoint-initdb.d/fill_tables.sql
-      #- ${POSTGRES_DATA}:/var/lib/postgresql/data
     healthcheck:
-      #CHANGE 1: this command checks if the database is ready, right on the source db server
       test: ["CMD-SHELL", "pg_isready -d $${POSTGRES_DB} -U $${POSTGRES_USER}"]
       interval: 5s
       timeout: 5s
       retries: 5
 
+  # --- monitoring (optionnel) : docker compose --profile monitoring up -d
+  # ports liés à 127.0.0.1 : Prometheus n'a pas d'authentification
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: video_prometheus
+    profiles: ["monitoring"]
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+    volumes:
+      - ./configuration/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./configuration/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+    depends_on:
+      - backend
+
+  grafana:
+    image: grafana/grafana-oss:latest
+    container_name: video_grafana
+    profiles: ["monitoring"]
+    restart: unless-stopped
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-admin}
+      - GF_USERS_ALLOW_SIGN_UP=false
+    volumes:
+      - ./configuration/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./configuration/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - prometheus
+
+  redis_exporter:
+    image: oliver006/redis_exporter:alpine
+    container_name: video_redis_exporter
+    profiles: ["monitoring"]
+    restart: unless-stopped
+    environment:
+      - REDIS_ADDR=redis://redis:6379
+    depends_on:
+      - redis
+
+  postgres_exporter:
+    image: prometheuscommunity/postgres-exporter:latest
+    container_name: video_postgres_exporter
+    profiles: ["monitoring"]
+    restart: unless-stopped
+    environment:
+      - DATA_SOURCE_NAME=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:${POSTGRES_INTERNAL_PORT}/${POSTGRES_DB}?sslmode=disable
+    depends_on:
+      postgres:
+        condition: service_healthy
+
 volumes:
   postgresql_data:
     driver: local
+  prometheus-data:
+  grafana-data:
 
 networks:
   postgres_network:

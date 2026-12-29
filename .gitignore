@@ -39,3 +39,6 @@ redis-data
 
 ./src/main/resources/var/**/**/*
 ./src/main/resources/log/**/**/*
+
+### Données locales (uploads, streams) ###
+data/
