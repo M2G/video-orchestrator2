@@ -6,10 +6,12 @@ API d'upload MP4 et de service HLS, adossée à PostgreSQL. Même flux et mêmes
 
 1. `POST /jobs` : l'API écrit le MP4 dans `UPLOAD_DIR` sous le nom `{id}.mp4` (renommage atomique) et crée un job `PENDING`.
 2. `video_segmenter` (C) détecte le fichier et écrit `STREAMS_DIR/{id}/{id}.m3u8` et les segments `.ts`.
-3. `StreamsWatcher` détecte la playlist et passe le job en `DONE`.
+3. `StreamsWatcher` regarde les dossiers des jobs encore en attente et passe le job en `DONE` quand la playlist apparaît.
 4. `StaleJobReaper` passe en `FAILED` les jobs restés `PENDING` plus de `PENDING_TIMEOUT` (1 h par défaut).
 
-L'ancien mode (file de jobs, `JobHandler`, retries) est conservé mais désactivé : `video.orchestrator.enabled=true` pour le réactiver.
+L'ancien mode (file de jobs, `JobHandler`, retries) a été supprimé : `video_segmenter` traite les fichiers.
+
+L'upload vérifie la signature MP4 du fichier (pas seulement son nom) et accepte au plus `MAX_CONCURRENT_UPLOADS` envois simultanés (4 par défaut) : au-delà, réponse `429` avec `Retry-After`.
 
 ## Endpoints
 
@@ -57,3 +59,26 @@ docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d video_jobs_db -f
 ```bash
 ./mvnw verify
 ```
+
+## Nettoyage des anciens jobs (cleaner)
+
+Les jobs `DONE` plus vieux que `CLEANER_RETENTION` (7 jours par défaut) sont purgés : leur dossier HLS est déplacé dans `streams/.trash/` (supprimé définitivement après `CLEANER_TRASH_TTL`, 24 h), puis la ligne est supprimée en base.
+
+**Simulation par défaut** : tant que `CLEANER_DRY_RUN=true`, rien n'est supprimé, le cleaner loggue ce qu'il aurait fait (`event=cleanup_dry_run`) et incrémente `video_cleaner_would_delete_total`. Passer à `CLEANER_DRY_RUN=false` pour activer la purge.
+
+Protections : rétention minimale de 1 h, plafond de `CLEANER_MAX_PER_RUN` jobs par passage, passage annulé si plus de `CLEANER_MAX_RATIO` des jobs sont éligibles (`video_cleaner_blocked_total`), jamais de lien symbolique suivi, seulement des jobs `DONE`, verrou Redis (`CLEANER_LOCK=redis`) pour qu'une seule instance purge à la fois. Si Redis est injoignable, rien n'est supprimé.
+
+| Variable | Défaut |
+|---|---|
+| `CLEANER_ENABLED` | `true` |
+| `CLEANER_DRY_RUN` | `true` |
+| `CLEANER_RETENTION` | `168h` |
+| `CLEANER_INTERVAL` | `PT1H` (format ISO-8601) |
+| `CLEANER_MAX_PER_RUN` | `50` |
+| `CLEANER_MAX_RATIO` | `0.5` |
+| `CLEANER_TRASH_TTL` | `24h` |
+| `CLEANER_LOCK` | `local` (en mémoire), `redis` dans le compose |
+
+## JVM et conteneur
+
+L'image tourne avec un utilisateur sans privilèges (uid 10001) et `-XX:MaxRAMPercentage=75` (`JAVA_OPTS`). Le compose limite le backend à 1 Go (`BACKEND_MEM_LIMIT`). Sous Linux, les dossiers `data/uploads` et `data/streams` doivent être accessibles en écriture à l'uid 10001. Les threads virtuels sont activés (`spring.threads.virtual.enabled`).

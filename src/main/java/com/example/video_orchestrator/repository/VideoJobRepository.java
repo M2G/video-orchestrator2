@@ -10,13 +10,7 @@ import java.util.Map;
 import java.util.Optional;
 
 public interface VideoJobRepository {
-    void upsert(String filename, String status);
-    void markProcessing(long id);
-    void markDone(long id);
-    void markRetry(long id, int delaySeconds);
-    void markFailed(long id);
     void resetStuckJobs();
-    List<VideoJob> lockAndMarkProcessing(int limit);
 
     /** Crée toujours un nouveau job PENDING (plusieurs uploads peuvent avoir le même nom de fichier). */
     VideoJob create(String filename);
@@ -25,6 +19,9 @@ public interface VideoJobRepository {
 
     boolean exists(long id);
 
+    /** Ids des jobs en attente de traitement (PENDING ou PROCESSING), du plus ancien au plus récent. */
+    List<Long> findActiveIds();
+
     /** Passe le job en DONE s'il ne l'est pas déjà. Renvoie true si le statut a changé (idempotent). */
     boolean markDoneOnce(long id);
 
@@ -32,4 +29,12 @@ public interface VideoJobRepository {
     List<Long> failStalePending(Duration timeout);
 
     Map<VideoJobStatus, Long> countByStatus();
+
+    /** Ids des jobs DONE plus vieux que {@code retention}, du plus ancien au plus récent. */
+    List<Long> findDoneOlderThan(Duration retention, int limit);
+
+    long countDoneOlderThan(Duration retention);
+
+    /** Supprime un job, uniquement s'il est DONE. Renvoie true si une ligne a été supprimée. */
+    boolean deleteIfDone(long id);
 }

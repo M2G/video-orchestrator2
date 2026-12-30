@@ -2,7 +2,6 @@ package com.example.video_orchestrator.repository;
 
 import com.example.video_orchestrator.model.*;
 import org.springframework.data.domain.PageRequest;
-import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -17,7 +16,6 @@ import java.util.Optional;
 @Transactional
 public class JpaVideoJobRepository implements VideoJobRepository {
 
-    private static final int MAX_RETRY = 5;
     private final VideoJobJpaRepository jpa;
 
     public JpaVideoJobRepository(VideoJobJpaRepository jpa) {
@@ -25,48 +23,10 @@ public class JpaVideoJobRepository implements VideoJobRepository {
     }
 
     @Override
-    public void upsert(String filename, String status) {
-        var target = VideoJobStatus.valueOf(status);
-        jpa.findFirstByFilenameOrderByIdDesc(filename).ifPresentOrElse(
-                job -> job.setStatus(target),
-                () -> jpa.save(new VideoJobEntity(filename, target)));
-    }
-
-    @Override
-    public void markProcessing(long id) { load(id).setStatus(VideoJobStatus.PROCESSING); }
-
-    @Override
-    public void markDone(long id) { load(id).setStatus(VideoJobStatus.DONE); }
-
-    @Override
-    public void markFailed(long id) { load(id).setStatus(VideoJobStatus.FAILED); }
-
-    @Override
-    public void markRetry(long id, int delaySeconds) {
-        var job = load(id);
-        job.setRetryCount(job.getRetryCount() + 1);
-        job.setNextRetryAt(LocalDateTime.now().plusSeconds(delaySeconds));
-        job.setStatus(VideoJobStatus.PENDING);
-    }
-
-    @Override
     public void resetStuckJobs() {
         jpa.findByStatusAndUpdatedAtBefore(
                         VideoJobStatus.PROCESSING, LocalDateTime.now().minusMinutes(10))
                 .forEach(job -> job.setStatus(VideoJobStatus.PENDING));
-    }
-
-    @Override
-    public List<VideoJob> lockAndMarkProcessing(int limit) {
-        var jobs = jpa.findByStatusAndRetryCountLessThanAndNextRetryAtLessThanEqual(
-                VideoJobStatus.PENDING, MAX_RETRY, LocalDateTime.now(),
-                PageRequest.of(0, limit, Sort.by("createdAt")));
-
-        jobs.forEach(job -> job.setStatus(VideoJobStatus.PROCESSING));
-
-        return jobs.stream()
-                .map(j -> new VideoJob(j.getId(), j.getFilename(), j.getRetryCount()))
-                .toList();
     }
 
     @Override
@@ -86,6 +46,12 @@ public class JpaVideoJobRepository implements VideoJobRepository {
     @Transactional(readOnly = true)
     public boolean exists(long id) {
         return jpa.existsById(id);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<Long> findActiveIds() {
+        return jpa.findIdsByStatusIn(List.of(VideoJobStatus.PENDING, VideoJobStatus.PROCESSING));
     }
 
     @Override
@@ -114,6 +80,25 @@ public class JpaVideoJobRepository implements VideoJobRepository {
             counts.put(row.getStatus(), row.getTotal());
         }
         return counts;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<Long> findDoneOlderThan(Duration retention, int limit) {
+        return jpa.findByStatusAndUpdatedAtBeforeOrderByUpdatedAtAsc(
+                        VideoJobStatus.DONE, LocalDateTime.now().minus(retention), PageRequest.of(0, limit))
+                .stream().map(VideoJobEntity::getId).toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public long countDoneOlderThan(Duration retention) {
+        return jpa.countByStatusAndUpdatedAtBefore(VideoJobStatus.DONE, LocalDateTime.now().minus(retention));
+    }
+
+    @Override
+    public boolean deleteIfDone(long id) {
+        return jpa.purgeByIdAndStatus(id, VideoJobStatus.DONE) > 0;
     }
 
     private VideoJobEntity load(long id) {

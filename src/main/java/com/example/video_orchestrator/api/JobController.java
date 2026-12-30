@@ -25,6 +25,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -70,6 +71,10 @@ public class JobController {
         String originalFilename = file.getOriginalFilename();
         if (originalFilename == null || !originalFilename.endsWith(".mp4")) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "only MP4 files are accepted");
+        }
+        // le nom ne prouve rien : on contrôle la signature "ftyp" (octets 4 à 7 d'un MP4)
+        if (!looksLikeMp4(file)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "file is not a valid MP4");
         }
 
         // fichier temporaire : le préfixe "." et l'extension .part empêchent video_segmenter de le prendre
@@ -171,6 +176,16 @@ public class JobController {
                 .contentType(MediaType.parseMediaType(contentType))
                 .cacheControl(CacheControl.maxAge(Duration.ofDays(365)).cachePublic())
                 .body(new FileSystemResource(file));
+    }
+
+    private static boolean looksLikeMp4(MultipartFile file) {
+        try (InputStream in = file.getInputStream()) {
+            byte[] head = in.readNBytes(12);
+            return head.length == 12
+                    && head[4] == 'f' && head[5] == 't' && head[6] == 'y' && head[7] == 'p';
+        } catch (IOException e) {
+            return false;
+        }
     }
 
     private VideoJobDetails find(long id) {

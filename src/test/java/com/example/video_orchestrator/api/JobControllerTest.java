@@ -61,6 +61,9 @@ class JobControllerTest {
                 .build();
     }
 
+    // 4 octets de taille + "ftyp" + "isom" : le début d'un vrai MP4
+    private static final byte[] MP4 = {0, 0, 0, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0, 0, 0, 0};
+
     private static VideoJobDetails details(long id, VideoJobStatus status) {
         return new VideoJobDetails(id, "clip.mp4", status);
     }
@@ -68,9 +71,18 @@ class JobControllerTest {
     // ---------- upload
 
     @Test
+    void uploadRejectsFileThatIsNotAnMp4EvenWithMp4Name() throws Exception {
+        var file = new MockMultipartFile("file", "clip.mp4", "video/mp4", "not a video at all".getBytes());
+
+        mvc.perform(multipart("/jobs").file(file)).andExpect(status().isBadRequest());
+
+        verifyNoInteractions(repository);
+    }
+
+    @Test
     void uploadCreatesJobAndNamesFileWithItsId() throws Exception {
         when(repository.create("clip.mp4")).thenReturn(new VideoJob(7, "clip.mp4", 0));
-        var file = new MockMultipartFile("file", "clip.mp4", "video/mp4", "data".getBytes());
+        var file = new MockMultipartFile("file", "clip.mp4", "video/mp4", MP4);
 
         MvcResult result = mvc.perform(multipart("/jobs").file(file))
                 .andExpect(status().isCreated())
@@ -107,7 +119,7 @@ class JobControllerTest {
     @Test
     void uploadCleansTemporaryFileWhenJobCreationFails() throws Exception {
         when(repository.create("clip.mp4")).thenThrow(new IllegalStateException("db down"));
-        var file = new MockMultipartFile("file", "clip.mp4", "video/mp4", "data".getBytes());
+        var file = new MockMultipartFile("file", "clip.mp4", "video/mp4", MP4);
 
         mvc.perform(multipart("/jobs").file(file)).andExpect(status().isInternalServerError());
 

@@ -18,8 +18,18 @@ spring:
     redis:
       host: ${REDIS_HOST:127.0.0.1}
       port: ${REDIS_PORT:6379}
+      # Redis ne sert qu'au verrou du cleaner : pas de repositories Spring Data Redis
+      repositories:
+        enabled: false
+
+  # threads virtuels : l'appli attend surtout des I/O (upload, base, zip)
+  threads:
+    virtual:
+      enabled: true
 
   jpa:
+    # pas de connexion à la base gardée ouverte pendant le rendu de la réponse (ex. téléchargement d'un zip)
+    open-in-view: false
     hibernate:
       ddl-auto: validate
     show-sql: false
@@ -61,11 +71,19 @@ management:
 video:
   upload-dir: ${UPLOAD_DIR:${java.io.tmpdir}/video-orchestrator/uploads}
   streams-dir: ${STREAMS_DIR:${java.io.tmpdir}/video-orchestrator/streams}
+  # uploads simultanés acceptés (POST /jobs) ; au-delà : 429 Retry-After
+  max-concurrent-uploads: ${MAX_CONCURRENT_UPLOADS:4}
   # un job resté PENDING plus longtemps passe en FAILED
   pending-timeout: ${PENDING_TIMEOUT:1h}
-  # ancien mode : file de jobs + JobHandler + retries (désactivé : video_segmenter traite les fichiers)
-  orchestrator:
-    enabled: false
-
-instance:
-  id: ${HOSTNAME:local}
+  # purge des anciens jobs DONE. Simulation par défaut : rien n'est supprimé tant que dry-run n'est pas false.
+  cleaner:
+    enabled: ${CLEANER_ENABLED:true}
+    dry-run: ${CLEANER_DRY_RUN:true}
+    retention: ${CLEANER_RETENTION:168h}
+    # format ISO-8601 (PT1H) : @Scheduled n'accepte que celui-là
+    interval: ${CLEANER_INTERVAL:PT1H}
+    max-per-run: ${CLEANER_MAX_PER_RUN:50}
+    max-ratio: ${CLEANER_MAX_RATIO:0.5}
+    trash-ttl: ${CLEANER_TRASH_TTL:24h}
+    # "local" : une seule instance ; "redis" : plusieurs instances (verrou partagé)
+    lock: ${CLEANER_LOCK:local}

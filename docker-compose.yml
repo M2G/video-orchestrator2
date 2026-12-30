@@ -17,6 +17,27 @@ services:
       SPRING_PROFILES_ACTIVE: dev
       UPLOAD_DIR: /data/uploads
       STREAMS_DIR: /data/streams
+      # verrou du cleaner partagé via Redis
+      REDIS_HOST: redis
+      CLEANER_LOCK: redis
+      # simulation tant que CLEANER_DRY_RUN n'est pas "false" (dans .env ou en ligne de commande)
+      CLEANER_DRY_RUN: ${CLEANER_DRY_RUN:-true}
+    # sans limite, la JVM se base sur toute la RAM de la machine (MaxRAMPercentage s'applique à cette limite)
+    mem_limit: ${BACKEND_MEM_LIMIT:-1g}
+    healthcheck:
+      # readiness d'Actuator (port 9091, non publié) ; bash suffit, l'image JRE n'a ni curl ni wget
+      test:
+        - CMD
+        - bash
+        - -c
+        - |
+          exec 3<>/dev/tcp/127.0.0.1/9091
+          printf 'GET /actuator/health/readiness HTTP/1.0\r\n\r\n' >&3
+          grep -q '"status":"UP"' <&3
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
     volumes:
       # dossiers du Mac (dev) : plus rapides que les volumes nommés de Docker Desktop
       - ./data/uploads:/data/uploads
@@ -26,7 +47,7 @@ services:
       postgres:
         condition: service_healthy
       redis:
-        condition: service_started
+        condition: service_healthy
 
   video_segmenter:
     build:
@@ -52,6 +73,11 @@ services:
       - ${HOST_PORT_REDIS}:${CONTAINER_PORT_REDIS}
     volumes:
       - ./redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
 
   postgres:
     image: postgres:18-alpine3.22

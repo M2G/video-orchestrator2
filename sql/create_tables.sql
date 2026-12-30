@@ -13,3 +13,6 @@ CREATE TABLE video_jobs (
 
 -- jobs PENDING anciens (reaper) et comptage par statut
 CREATE INDEX IF NOT EXISTS idx_video_jobs_status_created ON video_jobs (status, created_at);
+
+-- purge des anciens jobs DONE (cleaner)
+CREATE INDEX IF NOT EXISTS idx_video_jobs_status_updated ON video_jobs (status, updated_at);
