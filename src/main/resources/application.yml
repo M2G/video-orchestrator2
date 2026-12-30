@@ -73,6 +73,8 @@ video:
   streams-dir: ${STREAMS_DIR:${java.io.tmpdir}/video-orchestrator/streams}
   # uploads simultanés acceptés (POST /jobs) ; au-delà : 429 Retry-After
   max-concurrent-uploads: ${MAX_CONCURRENT_UPLOADS:4}
+  # clé d'API : si renseignée, l'en-tête X-API-Key est obligatoire sur /jobs/* (les flux HLS restent publics)
+  api-key: ${API_KEY:}
   # un job resté PENDING plus longtemps passe en FAILED
   pending-timeout: ${PENDING_TIMEOUT:1h}
   # purge des anciens jobs DONE. Simulation par défaut : rien n'est supprimé tant que dry-run n'est pas false.

@@ -24,6 +24,8 @@ L'upload vérifie la signature MP4 du fichier (pas seulement son nom) et accepte
 
 Erreurs au format `{"error": "..."}`.
 
+**Clé d'API (optionnelle)** : si `API_KEY` est définie, l'en-tête `X-API-Key` est obligatoire sur `/jobs/*` (sinon `401`). Les flux `/streams/*` restent publics, car les lecteurs HLS ne peuvent pas envoyer d'en-tête. Sans `API_KEY`, l'API est ouverte.
+
 ## Configuration
 
 | Variable | Défaut |
@@ -31,6 +33,8 @@ Erreurs au format `{"error": "..."}`.
 | `UPLOAD_DIR` | `${java.io.tmpdir}/video-orchestrator/uploads` |
 | `STREAMS_DIR` | `${java.io.tmpdir}/video-orchestrator/streams` |
 | `PENDING_TIMEOUT` | `1h` |
+| `API_KEY` | vide (API ouverte) |
+| `MAX_CONCURRENT_UPLOADS` | `4` |
 | `MANAGEMENT_PORT` | `9091` (Actuator, ne pas publier) |
 | `SPRING_DATASOURCE_URL` / `_USERNAME` / `_PASSWORD` | voir `application.yml` |
 
@@ -62,7 +66,7 @@ docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d video_jobs_db -f
 
 ## Nettoyage des anciens jobs (cleaner)
 
-Les jobs `DONE` plus vieux que `CLEANER_RETENTION` (7 jours par défaut) sont purgés : leur dossier HLS est déplacé dans `streams/.trash/` (supprimé définitivement après `CLEANER_TRASH_TTL`, 24 h), puis la ligne est supprimée en base.
+Les jobs `DONE` plus vieux que `CLEANER_RETENTION` (7 jours par défaut) sont purgés : leur dossier HLS est déplacé dans `streams/.trash/` et le MP4 d'origine dans `uploads/.trash/` (en `.mp4.del`, pour que le segmenter ne le reprenne pas ; supprimés définitivement après `CLEANER_TRASH_TTL`, 24 h), puis la ligne est supprimée en base.
 
 **Simulation par défaut** : tant que `CLEANER_DRY_RUN=true`, rien n'est supprimé, le cleaner loggue ce qu'il aurait fait (`event=cleanup_dry_run`) et incrémente `video_cleaner_would_delete_total`. Passer à `CLEANER_DRY_RUN=false` pour activer la purge.
 

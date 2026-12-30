@@ -27,7 +27,7 @@ import java.util.Optional;
 import java.util.regex.Pattern;
 
 /**
- * Purge les anciens jobs DONE. Mêmes protections que la version Go :
+ * Purge les anciens jobs DONE (répertoire HLS et MP4 d'origine). Mêmes protections que la version Go :
  * mode simulation par défaut, corbeille avant suppression définitive, plafond par passage,
  * arrêt si trop de jobs sont éligibles, jamais de lien symbolique suivi, verrou (Redis).
  * Les fichiers sont déplacés d'abord, la ligne en base supprimée ensuite : si le processus
@@ -44,6 +44,8 @@ public class JobCleaner {
     // le garde-fou sur la proportion de jobs ne s'applique qu'à partir de ce nombre de jobs
     static final long MIN_JOBS_FOR_GUARD = 20;
     private static final Pattern TRASH_ENTRY = Pattern.compile("^(\\d+)-(\\d+)$");
+    // corbeille des MP4 d'origine : l'extension .del évite qu'ils soient repris par video_segmenter
+    private static final Pattern UPLOAD_TRASH_ENTRY = Pattern.compile("^(\\d+)-(\\d+)\\.mp4\\.del$");
 
     private final VideoJobRepository repository;
     private final CleanerProperties props;
@@ -143,6 +145,7 @@ public class JobCleaner {
         }
         try {
             moveToTrash(id);
+            moveUploadToTrash(id);
         } catch (IOException | RuntimeException e) {
             metrics.error();
             log.error("event=cleanup_trash_failed jobId={} error={}", id, e.toString());
@@ -175,17 +178,40 @@ public class JobCleaner {
         Files.move(src, dst, StandardCopyOption.ATOMIC_MOVE); // même système de fichiers : instantané
     }
 
-    /** Supprime définitivement les entrées de la corbeille plus vieilles que trashTtl. */
+    /** Déplace uploads/{id}.mp4 vers uploads/.trash/{id}-{ns}.mp4.del ; absent : rien à faire. */
+    private void moveUploadToTrash(long id) throws IOException {
+        Path src = video.uploadDir().resolve(id + ".mp4");
+
+        if (!Files.exists(src, LinkOption.NOFOLLOW_LINKS)) {
+            return; // déjà supprimé (par video_segmenter, par exemple)
+        }
+        BasicFileAttributes attrs = Files.readAttributes(src, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        // ni lien symbolique, ni répertoire : on ne touche qu'à un vrai fichier
+        if (!attrs.isRegularFile()) {
+            throw new IOException(src + " is not a regular file");
+        }
+
+        Path trash = video.uploadDir().resolve(TRASH_DIR);
+        Files.createDirectories(trash);
+        Files.move(src, trash.resolve(id + "-" + nowNanos() + ".mp4.del"), StandardCopyOption.ATOMIC_MOVE);
+    }
+
+    /** Supprime définitivement les entrées des corbeilles (flux et uploads) plus vieilles que trashTtl. */
     private void purgeTrash() {
-        Path trash = video.streamsDir().resolve(TRASH_DIR);
+        purgeTrashDir(video.streamsDir().resolve(TRASH_DIR), TRASH_ENTRY, true);
+        purgeTrashDir(video.uploadDir().resolve(TRASH_DIR), UPLOAD_TRASH_ENTRY, false);
+    }
+
+    private void purgeTrashDir(Path trash, Pattern valid, boolean directories) {
         if (!Files.isDirectory(trash, LinkOption.NOFOLLOW_LINKS)) {
             return;
         }
 
         try (DirectoryStream<Path> entries = Files.newDirectoryStream(trash)) {
             for (Path entry : entries) {
-                var matcher = TRASH_ENTRY.matcher(entry.getFileName().toString());
-                if (!matcher.matches() || !Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS)) {
+                var matcher = valid.matcher(entry.getFileName().toString());
+                if (!matcher.matches() || Files.isSymbolicLink(entry)
+                        || Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS) != directories) {
                     continue; // jamais d'entrée inconnue ni de lien symbolique
                 }
                 long nanos;

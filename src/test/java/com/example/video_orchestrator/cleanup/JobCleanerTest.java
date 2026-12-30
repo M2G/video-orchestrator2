@@ -35,6 +35,9 @@ class JobCleanerTest {
     @TempDir
     Path streams;
 
+    @TempDir
+    Path uploads;
+
     VideoJobRepository repo = mock(VideoJobRepository.class);
     SimpleMeterRegistry registry = new SimpleMeterRegistry();
     CleanerMetrics metrics = new CleanerMetrics(registry);
@@ -53,7 +56,7 @@ class JobCleanerTest {
 
     @BeforeEach
     void setUp() {
-        video = new VideoProperties(streams.resolveSibling("uploads-unused"), streams, Duration.ofHours(1));
+        video = new VideoProperties(uploads, streams, Duration.ofHours(1));
     }
 
     CleanerProperties props(boolean dryRun) {
@@ -205,6 +208,83 @@ class JobCleanerTest {
         cleaner(p).runOnce();
 
         verify(repo).findDoneOlderThan(Duration.ofDays(7), 2);
+    }
+
+    @Test
+    void movesOriginalUploadToTrash() throws IOException {
+        jobDirs("1", "2");
+        Files.writeString(uploads.resolve("1.mp4"), "video");
+        Files.writeString(uploads.resolve("2.mp4"), "video");
+        db(1, 2, 1L);
+
+        cleaner(props(false)).runOnce();
+
+        assertFalse(Files.exists(uploads.resolve("1.mp4")));
+        assertTrue(Files.exists(uploads.resolve("2.mp4")), "the original of another job must be kept");
+        try (var trash = Files.list(uploads.resolve(".trash"))) {
+            var names = trash.map(p -> p.getFileName().toString()).toList();
+            assertEquals(1, names.size());
+            assertTrue(names.get(0).endsWith(".mp4.del"));
+        }
+    }
+
+    @Test
+    void missingOriginalUploadIsFine() throws IOException {
+        jobDirs("1");
+        db(1, 1, 1L);
+
+        cleaner(props(false)).runOnce();
+
+        verify(repo).deleteIfDone(1L);
+    }
+
+    @Test
+    void dryRunKeepsOriginalUpload() throws IOException {
+        Files.writeString(uploads.resolve("1.mp4"), "video");
+        db(1, 1, 1L);
+
+        cleaner(props(true)).runOnce();
+
+        assertTrue(Files.exists(uploads.resolve("1.mp4")));
+        assertFalse(Files.exists(uploads.resolve(".trash")));
+    }
+
+    @Test
+    void neverFollowsUploadSymlink() throws IOException {
+        Path outside = Files.createTempFile("precious", ".mp4");
+        try {
+            Files.createSymbolicLink(uploads.resolve("1.mp4"), outside);
+        } catch (UnsupportedOperationException | IOException e) {
+            Files.deleteIfExists(outside);
+            return; // liens symboliques indisponibles sur ce système
+        }
+        try {
+            db(1, 1, 1L);
+
+            cleaner(props(false)).runOnce();
+
+            assertTrue(Files.exists(outside), "the target of a symlink must never be touched");
+            verify(repo, never()).deleteIfDone(anyLong());
+            assertEquals(1, counter("video.cleaner.errors"));
+        } finally {
+            Files.deleteIfExists(outside);
+        }
+    }
+
+    @Test
+    void purgesOnlyExpiredUploadTrashEntries() throws IOException {
+        Path trash = Files.createDirectories(uploads.resolve(".trash"));
+        long nowNanos = clock.instant().getEpochSecond() * 1_000_000_000L;
+        Path expired = Files.writeString(trash.resolve("5-1.mp4.del"), "x");
+        Path fresh = Files.writeString(trash.resolve("6-" + nowNanos + ".mp4.del"), "x");
+        Path foreign = Files.writeString(trash.resolve("keep-me.mp4"), "x");
+        db(0, 0);
+
+        cleaner(props(false)).runOnce();
+
+        assertFalse(Files.exists(expired), "expired entry must be removed");
+        assertTrue(Files.exists(fresh), "recent entry must be kept");
+        assertTrue(Files.exists(foreign), "unknown entries must never be removed");
     }
 
     @Test
