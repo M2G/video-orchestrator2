@@ -65,7 +65,8 @@ class JobCleanerTest {
     }
 
     JobCleaner cleaner(CleanerProperties p) {
-        return new JobCleaner(repo, p, video, lock, metrics, clock);
+        JobTrash trash = new JobTrash(video, p, metrics, clock);
+        return new JobCleaner(lock, new JobPurger(repo, p, trash, metrics), metrics, p);
     }
 
     void jobDirs(String... ids) throws IOException {
