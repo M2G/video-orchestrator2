@@ -229,6 +229,23 @@ class JobCleanerTest {
     }
 
     @Test
+    void movesOriginalFromDoneSubdir() throws IOException {
+        // video_segmenter range le MP4 traité dans uploads/done/
+        Path done = Files.createDirectories(uploads.resolve("done"));
+        Files.writeString(done.resolve("1.mp4"), "video");
+        Files.writeString(done.resolve("2.mp4"), "video");
+        db(1, 2, 1L);
+
+        cleaner(props(false)).runOnce();
+
+        assertFalse(Files.exists(done.resolve("1.mp4")));
+        assertTrue(Files.exists(done.resolve("2.mp4")), "the original of another job must be kept");
+        try (var trash = Files.list(uploads.resolve(".trash"))) {
+            assertEquals(1, trash.count());
+        }
+    }
+
+    @Test
     void missingOriginalUploadIsFine() throws IOException {
         jobDirs("1");
         db(1, 1, 1L);

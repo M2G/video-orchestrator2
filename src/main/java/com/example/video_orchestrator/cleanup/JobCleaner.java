@@ -178,22 +178,28 @@ public class JobCleaner {
         Files.move(src, dst, StandardCopyOption.ATOMIC_MOVE); // même système de fichiers : instantané
     }
 
-    /** Déplace uploads/{id}.mp4 vers uploads/.trash/{id}-{ns}.mp4.del ; absent : rien à faire. */
+    /** Où peut se trouver le MP4 d'origine : video_segmenter le range dans "done" une fois traité. */
+    private static final List<String> UPLOAD_SUBDIRS = List.of("", "done");
+
+    /** Déplace le MP4 d'origine vers uploads/.trash/{id}-{ns}.mp4.del ; absent : rien à faire. */
     private void moveUploadToTrash(long id) throws IOException {
-        Path src = video.uploadDir().resolve(id + ".mp4");
+        int i = 0;
+        for (String sub : UPLOAD_SUBDIRS) {
+            Path src = video.uploadDir().resolve(sub).resolve(id + ".mp4");
+            if (!Files.exists(src, LinkOption.NOFOLLOW_LINKS)) {
+                continue;
+            }
+            BasicFileAttributes attrs = Files.readAttributes(src, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            // ni lien symbolique, ni répertoire : on ne touche qu'à un vrai fichier
+            if (!attrs.isRegularFile()) {
+                throw new IOException(src + " is not a regular file");
+            }
 
-        if (!Files.exists(src, LinkOption.NOFOLLOW_LINKS)) {
-            return; // déjà supprimé (par video_segmenter, par exemple)
+            Path trash = video.uploadDir().resolve(TRASH_DIR);
+            Files.createDirectories(trash);
+            // "+ i" : deux originaux du même job ne doivent pas écraser le même nom
+            Files.move(src, trash.resolve(id + "-" + (nowNanos() + i++) + ".mp4.del"), StandardCopyOption.ATOMIC_MOVE);
         }
-        BasicFileAttributes attrs = Files.readAttributes(src, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-        // ni lien symbolique, ni répertoire : on ne touche qu'à un vrai fichier
-        if (!attrs.isRegularFile()) {
-            throw new IOException(src + " is not a regular file");
-        }
-
-        Path trash = video.uploadDir().resolve(TRASH_DIR);
-        Files.createDirectories(trash);
-        Files.move(src, trash.resolve(id + "-" + nowNanos() + ".mp4.del"), StandardCopyOption.ATOMIC_MOVE);
     }
 
     /** Supprime définitivement les entrées des corbeilles (flux et uploads) plus vieilles que trashTtl. */
@@ -209,30 +215,38 @@ public class JobCleaner {
 
         try (DirectoryStream<Path> entries = Files.newDirectoryStream(trash)) {
             for (Path entry : entries) {
-                var matcher = valid.matcher(entry.getFileName().toString());
-                if (!matcher.matches() || Files.isSymbolicLink(entry)
-                        || Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS) != directories) {
-                    continue; // jamais d'entrée inconnue ni de lien symbolique
-                }
-                long nanos;
-                try {
-                    nanos = Long.parseLong(matcher.group(2));
-                } catch (NumberFormatException e) {
-                    continue;
-                }
-                Instant trashedAt = Instant.ofEpochSecond(nanos / 1_000_000_000L, nanos % 1_000_000_000L);
-                if (clock.instant().isBefore(trashedAt.plus(props.trashTtl()))) {
-                    continue;
-                }
-                try {
-                    FileSystemUtils.deleteRecursively(entry); // ne suit pas les liens symboliques
-                } catch (IOException e) {
-                    metrics.error();
-                    log.warn("event=cleanup_trash_remove_failed path={} error={}", entry, e.toString());
+                if (isExpiredTrashEntry(entry, valid, directories)) {
+                    deleteTrashEntry(entry);
                 }
             }
         } catch (IOException e) {
             log.warn("event=cleanup_trash_read_failed error={}", e.toString());
+        }
+    }
+
+    /** Entrée valide (nom attendu, bon type, jamais un lien symbolique) plus vieille que trashTtl. */
+    private boolean isExpiredTrashEntry(Path entry, Pattern valid, boolean directories) {
+        var matcher = valid.matcher(entry.getFileName().toString());
+        if (!matcher.matches() || Files.isSymbolicLink(entry)
+                || Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS) != directories) {
+            return false;
+        }
+        long nanos;
+        try {
+            nanos = Long.parseLong(matcher.group(2));
+        } catch (NumberFormatException e) {
+            return false;
+        }
+        Instant trashedAt = Instant.ofEpochSecond(nanos / 1_000_000_000L, nanos % 1_000_000_000L);
+        return !clock.instant().isBefore(trashedAt.plus(props.trashTtl()));
+    }
+
+    private void deleteTrashEntry(Path entry) {
+        try {
+            FileSystemUtils.deleteRecursively(entry); // ne suit pas les liens symboliques
+        } catch (IOException e) {
+            metrics.error();
+            log.warn("event=cleanup_trash_remove_failed path={} error={}", entry, e.toString());
         }
     }
 
